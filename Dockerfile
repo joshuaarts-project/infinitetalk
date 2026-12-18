@@ -2,12 +2,18 @@
 # AUCUN secret ici : tout arrive par variables d'environnement au démarrage de la machine.
 # Les 7 modèles (33 Go) ne sont JAMAIS dans l'image : scripts/setup-prod.sh les télécharge au démarrage.
 
+# BASE : l'image OFFICIELLE de RunPod (PyTorch 2.8, CUDA 12.8, Python 3.12). Ses couches sont souvent déjà sur les
+# machines RunPod (docs.runpod.io/pods/templates/create-custom-template : « prefer an official runpod/pytorch base »).
+# Avec la base pytorch/pytorch, chaque machine retirait une couche de 4,2 Go depuis ghcr.io : plus de 25 min dans
+# certains centres (premier essai réel, 18/12/2026). Les DEUX étages utilisent la même base (même torch pour compiler
+# SageAttention et pour l'exécuter).
 # ---------- Étage 1 : construction (compilateur CUDA nécessaire pour SageAttention) ----------
-FROM pytorch/pytorch:2.7.1-cuda12.8-cudnn9-devel AS build
+FROM runpod/pytorch:1.0.2-cu1281-torch280-ubuntu2404 AS build
 
 ENV DEBIAN_FRONTEND=noninteractive \
     PIP_NO_CACHE_DIR=1 \
-    PIP_DISABLE_PIP_VERSION_CHECK=1
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    HF_HUB_ENABLE_HF_TRANSFER=0
 
 RUN apt-get update \
  && apt-get install -y --no-install-recommends git build-essential ca-certificates \
@@ -18,14 +24,16 @@ COPY scripts/setup-prod.sh /opt/infinitetalk/scripts/setup-prod.sh
 # Installe l'environnement seulement (ComfyUI, venv, nœuds, SageAttention, huggingface_hub), sans modèles.
 # Le script vérifie lui-même « import sageattention » (noyaux compilés compris) et « import hf_xet » : le build
 # échoue au lieu de publier une image cassée.
-RUN IT_ENV_ONLY=1 bash /opt/infinitetalk/scripts/setup-prod.sh
+RUN IT_ENV_ONLY=1 bash /opt/infinitetalk/scripts/setup-prod.sh \
+ && rm -rf /workspace/.cache
 
-# ---------- Étage 2 : image finale (sans compilateur, plus légère) ----------
-FROM pytorch/pytorch:2.7.1-cuda12.8-cudnn9-runtime
+# ---------- Étage 2 : image finale (même base : ses couches sont déjà sur la machine ; seul /workspace est tiré) ----------
+FROM runpod/pytorch:1.0.2-cu1281-torch280-ubuntu2404
 
 ENV DEBIAN_FRONTEND=noninteractive \
     PIP_NO_CACHE_DIR=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    HF_HUB_ENABLE_HF_TRANSFER=0 \
     PYTHONUNBUFFERED=1
 
 RUN apt-get update \
