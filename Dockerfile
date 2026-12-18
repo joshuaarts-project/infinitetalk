@@ -41,6 +41,9 @@ RUN chmod +x /opt/infinitetalk/scripts/*.sh
 # Si une bibliothèque système manque (OpenCV, FFmpeg, SageAttention, hf_xet), le build échoue ICI.
 RUN /workspace/venv/bin/python -c "import cv2; print('cv2', cv2.__version__)" \
  && /workspace/venv/bin/python -c "import sageattention, hf_xet; from sageattention import core; assert core.SM80_ENABLED and core.SM89_ENABLED, 'noyaux SageAttention absents'; print('sageattention + hf_xet OK')" \
+ && /workspace/venv/bin/python -m py_compile /opt/infinitetalk/scripts/worker.py /opt/infinitetalk/scripts/generate.py \
+ && ffprobe -hide_banner -version | head -1 \
+ && curl --version | head -1 \
  && ffmpeg -hide_banner -version | head -1 \
  && aria2c --version | head -1
 

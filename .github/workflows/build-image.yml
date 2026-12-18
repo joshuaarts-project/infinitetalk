@@ -11,6 +11,7 @@ on:
     paths:
       - Dockerfile
       - scripts/**
+      - tests/**
       - .github/workflows/build-image.yml
   workflow_dispatch:
 
@@ -26,7 +27,16 @@ env:
   IMAGE: ghcr.io/joshuaarts-project/infinitetalk-comfy
 
 jobs:
+  # Les parties pures des scripts (fenêtres, mémoire, rejeu du dépôt) : rouge ici = aucune image publiée.
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - run: python3 -m unittest discover -s tests -v
+
   build:
+    needs: tests
     runs-on: ubuntu-latest
     timeout-minutes: 180
     steps:
