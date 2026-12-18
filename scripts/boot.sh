@@ -32,6 +32,21 @@ done
 python3 -m http.server "$PORT_JOURNAUX" --bind 0.0.0.0 --directory "$LOGS" >/dev/null 2>&1 &
 log "journaux servis sur le port $PORT_JOURNAUX (dossier logs/ seulement) ; machine ${RUNPOD_POD_ID:-inconnue}"
 
+# Les dernières lignes utiles des journaux, envoyées avec la demande d'arrêt : le serveur les garde, et la cause
+# d'un échec se lit sans accès à la machine. Tout ce qui ressemble à un secret est masqué avant l'envoi.
+extrait_journaux() {
+  { tail -n 12 "$LOGS/setup.log" 2>/dev/null; echo "--- comfyui.log"; tail -n 8 "$LOGS/comfyui.log" 2>/dev/null; } \
+    | python3 -c '
+import os, re, sys
+t = sys.stdin.read()
+for nom in ("WORKER_SECRET", "HF_TOKEN"):
+    v = os.environ.get(nom)
+    if v: t = t.replace(v, "***")
+t = re.sub(r"hf_[A-Za-z0-9]{8,}", "hf_***", t)
+t = re.sub(r"(?i)(x-amz-signature|signature|token|secret)=[^&\s]+", r"\1=***", t)
+print(" | ".join(l.strip() for l in t.splitlines() if l.strip())[-1800:])'
+}
+
 # Demande l'arrêt de la machine au serveur ; réessaie chaque minute tant que le serveur n'a pas accepté.
 # Le secret part par un fichier d'en-têtes (jamais dans la ligne de commande, jamais dans un journal).
 demander_arret() {
@@ -59,7 +74,7 @@ demander_arret() {
 log "préparation (journal : logs/setup.log)"
 if ! bash "$SCRIPTS/setup-prod.sh" >>"$LOGS/setup.log" 2>&1; then
   tail -n 20 "$LOGS/setup.log" || true
-  demander_arret "préparation échouée : ComfyUI n'a pas démarré (voir logs/setup.log et logs/comfyui.log)"
+  demander_arret "préparation échouée : $(extrait_journaux)"
 fi
 log "préparation terminée, ComfyUI prêt"
 
