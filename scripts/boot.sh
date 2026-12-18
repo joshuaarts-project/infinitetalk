@@ -85,6 +85,14 @@ battement_preparation() {
   done
 }
 
+# Triton (utilisé par SageAttention) compile un petit module C au premier usage du GPU : il lui faut un compilateur.
+# L'image le contient depuis le 18/12/2026 ; filet pour une image plus ancienne (30 à 60 s au démarrage).
+if ! command -v gcc >/dev/null 2>&1; then
+  log "aucun compilateur C dans l'image : installation de gcc (Triton en a besoin)"
+  (apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends gcc libc6-dev) >>"$LOGS/boot.log" 2>&1 \
+    || log "installation de gcc impossible : la préparation va sans doute échouer"
+fi
+
 # 2. Préparation (idempotente : un redémarrage ne refait que ce qui manque).
 battement_preparation &
 PID_BATTEMENT=$!
