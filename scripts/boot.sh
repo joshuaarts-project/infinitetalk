@@ -93,6 +93,14 @@ if ! command -v gcc >/dev/null 2>&1; then
     || log "installation de gcc impossible : la préparation va sans doute échouer"
 fi
 
+# transformers doit rester en série 4 (le modèle de voix d'InfiniteTalk rend des états cachés vides en série 5).
+# L'image la fixe depuis le 18/12/2026 ; filet pour une image plus ancienne (~30 s au démarrage).
+if [[ -x /workspace/venv/bin/python ]] && /workspace/venv/bin/python -c "import transformers, sys; sys.exit(0 if transformers.__version__.startswith('5') else 1)" 2>/dev/null; then
+  log "transformers en série 5 dans l'image : retour à 4.57.6"
+  /workspace/venv/bin/python -m pip install -q "transformers==4.57.6" >>"$LOGS/boot.log" 2>&1 \
+    || log "retour à transformers 4.57.6 impossible : la génération va sans doute échouer"
+fi
+
 # 2. Préparation (idempotente : un redémarrage ne refait que ce qui manque).
 battement_preparation &
 PID_BATTEMENT=$!

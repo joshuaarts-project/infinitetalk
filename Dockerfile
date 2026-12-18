@@ -45,6 +45,7 @@ RUN chmod +x /opt/infinitetalk/scripts/*.sh
 RUN /workspace/venv/bin/python -c "import cv2; print('cv2', cv2.__version__)" \
  && /workspace/venv/bin/python -c "import sageattention, hf_xet; from sageattention import core; assert core.SM80_ENABLED and core.SM89_ENABLED, 'noyaux SageAttention absents'; print('sageattention + hf_xet OK')" \
  && /workspace/venv/bin/python -m py_compile /opt/infinitetalk/scripts/worker.py /opt/infinitetalk/scripts/generate.py \
+ && /workspace/venv/bin/python /opt/infinitetalk/scripts/verifier-voix.py \
  && ffprobe -hide_banner -version | head -1 \
  && curl --version | head -1 \
  && ffmpeg -hide_banner -version | head -1 \

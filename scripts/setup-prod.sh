@@ -51,6 +51,7 @@ if [[ "${HF_TOKEN:-}" == REMPLACE_ICI_* || -z "${HF_TOKEN:-}" ]]; then unset HF_
 mkdir -p "$LOGS"
 fait() { [[ -f "$ETAPES/$1" ]]; }
 noter_fait() { mkdir -p "$ETAPES" && touch "$ETAPES/$1"; }
+TRANSFORMERS_VERSION="4.57.6"
 pip_venv() { "$PY" -m pip install --constraint "$ETAPES/contraintes-torch.txt" "$@"; }
 
 # Dépôt git à un commit exact ; ne refait rien s'il y est déjà.
@@ -82,6 +83,9 @@ installer_environnement() {
   # Contrainte : torch, torchvision, torchaudio, triton restent ceux de l'image (sinon pip pourrait les remplacer).
   "$pybase" -m pip list --format=freeze 2>/dev/null | grep -E -i '^(torch|torchvision|torchaudio|triton)==' > "$ETAPES/contraintes-torch.txt" || true
   grep -q -i '^torch==' "$ETAPES/contraintes-torch.txt" || echec "torch introuvable dans l'image de base"
+  # transformers reste en série 4 : en série 5, le modèle de voix d'InfiniteTalk (MultiTalkWav2VecEmbeds) rend des
+  # états cachés vides et toute génération échoue (premier essai réel, 18/12/2026). Vérifié au build (verifier-voix.py).
+  echo "transformers==$TRANSFORMERS_VERSION" >> "$ETAPES/contraintes-torch.txt"
   fait "outils" || { pip_venv --upgrade pip wheel ninja packaging && noter_fait "outils"; }
 
   # 2. ComfyUI.
