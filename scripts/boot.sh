@@ -70,12 +70,31 @@ demander_arret() {
   sleep infinity   # le serveur arrête la machine ; on ne redémarre rien en attendant
 }
 
+# Battement de PRÉPARATION : la machine se présente au serveur dès son démarrage, puis toutes les 2 min pendant
+# le téléchargement des modèles (POST progress sans jobId). Le serveur repère ainsi en quelques minutes une machine
+# qui n'a jamais démarré, et ne prend pas pour muette une machine qui télécharge. Le worker prend le relais ensuite.
+battement_preparation() {
+  [[ -n "${MASSCONTENT_BASE_URL:-}" && -n "${WORKER_SECRET:-}" ]] || return 0
+  local entetes corps
+  entetes="$(mktemp)"; chmod 600 "$entetes"
+  printf 'x-pipeline-secret: %s\ncontent-type: application/json\n' "$WORKER_SECRET" > "$entetes"
+  corps="$(python3 -c 'import json,os,socket; print(json.dumps({"machineId": os.environ.get("RUNPOD_POD_ID") or os.environ.get("NOVITA_WORKER_NAME") or socket.gethostname(), "etape": "preparation"}))')"
+  while true; do
+    curl -s -o /dev/null --max-time 20 -X POST -H @"$entetes" --data "$corps" "${MASSCONTENT_BASE_URL%/}/api/workers/runpod/progress" || true
+    sleep 120
+  done
+}
+
 # 2. Préparation (idempotente : un redémarrage ne refait que ce qui manque).
+battement_preparation &
+PID_BATTEMENT=$!
 log "préparation (journal : logs/setup.log)"
 if ! bash "$SCRIPTS/setup-prod.sh" >>"$LOGS/setup.log" 2>&1; then
   tail -n 20 "$LOGS/setup.log" || true
+  kill "$PID_BATTEMENT" 2>/dev/null || true
   demander_arret "préparation échouée : $(extrait_journaux)"
 fi
+kill "$PID_BATTEMENT" 2>/dev/null || true
 log "préparation terminée, ComfyUI prêt"
 
 # 3. Boucle du worker.
