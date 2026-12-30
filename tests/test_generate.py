@@ -1,6 +1,10 @@
 """Tests des parties PURES de generate.py (aucun GPU, aucun ComfyUI) : python3 -m unittest discover -s tests"""
+import json
 import os
+import shutil
+import subprocess
 import sys
+import tempfile
 import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "scripts"))
@@ -88,6 +92,56 @@ class Graphe(unittest.TestCase):
             for v in noeud["inputs"].values():
                 if isinstance(v, list):
                     self.assertTrue(v[0] in gr or v[0] in ("1", "2", "3"))
+
+
+class DepuisUneVraieVideo(unittest.TestCase):
+    def setUp(self):
+        self.photo = g.graphe_generation("i.png", "a.wav", 297, 720, 1280, 32 * GO, (12, 0), "it-x", 7)
+
+    def test_la_video_nourrit_le_generateur_comme_l_exemple_officiel(self):
+        v = g.graphe_depuis_video(self.photo, "/x/depart.mp4")
+        s = v["14"]["inputs"]
+        self.assertEqual((s["samples"], s["start_step"], s["add_noise_to_samples"], s["steps"]), (["18", 0], 2, True, 4))
+        self.assertEqual(v["18"]["inputs"]["image"], ["17", 0])
+        self.assertEqual(v["17"]["inputs"]["video"], "/x/depart.mp4")
+        self.assertEqual(v["7"]["inputs"]["audio_scale"], 1.5)
+        self.assertEqual(s["denoise_strength"], 1.0)  # le moteur refuse start_step avec une autre valeur
+        for noeud in v.values():
+            for x in noeud["inputs"].values():
+                if isinstance(x, list):
+                    self.assertIn(x[0], v)
+
+    def test_le_graphe_photo_de_production_ne_bouge_pas(self):
+        avant = json.dumps(self.photo, sort_keys=True)
+        g.graphe_depuis_video(self.photo, "/x/depart.mp4", 1, 1.2)
+        self.assertEqual(json.dumps(self.photo, sort_keys=True), avant)
+        self.assertNotIn("samples", self.photo["14"]["inputs"])
+        self.assertEqual(self.photo["14"]["inputs"]["start_step"], 0)
+
+    def test_etape_de_depart_bornee(self):
+        for mauvaise in (0, 4, -1):
+            with self.assertRaises(ValueError):
+                g.graphe_depuis_video(self.photo, "/x.mp4", mauvaise)
+
+    def test_video_trop_courte_refusee(self):
+        self.assertIsNone(g.refus_video(60.0, 1161))
+        self.assertIsNotNone(g.refus_video(30.0, 1161))
+
+    def test_memoire_comptee_en_plus(self):
+        self.assertGreater(g.plancher_ram(1161, 720, 1280, True), g.plancher_ram(1161, 720, 1280))
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "ffmpeg absent")
+    def test_preparation_d_un_film_de_telephone(self):
+        with tempfile.TemporaryDirectory() as d:
+            film, prete, image = (os.path.join(d, n) for n in ("film.mp4", "prete.mp4", "une.png"))
+            subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=1080x1920:r=30:d=5", "-f", "lavfi", "-i",
+                            "sine=d=5", "-pix_fmt", "yuv420p", film], check=True)
+            g.preparer_video(film, prete, image, 81, 720, 1280)
+            infos = json.loads(subprocess.run(["ffprobe", "-v", "error", "-count_frames", "-show_streams", "-of", "json", prete],
+                                              capture_output=True, text=True, check=True).stdout)["streams"]
+            self.assertEqual(len(infos), 1)  # sans son
+            self.assertEqual((infos[0]["width"], infos[0]["height"], infos[0]["r_frame_rate"], infos[0]["nb_read_frames"]), (720, 1280, "25/1", "81"))
+            self.assertGreater(os.path.getsize(image), 0)
 
 
 if __name__ == "__main__":

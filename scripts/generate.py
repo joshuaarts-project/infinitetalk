@@ -2,10 +2,12 @@
 """Fabrique UNE vidéo d'avatar parlant (InfiniteTalk Single) avec ComfyUI, puis la range dans --output.
 
     python generate.py --image visage.png --audio voix.mp3 --output avatar.mp4 [--width 720 --height 1280]
+    python generate.py --video personne.mp4 --audio voix.mp3 --output avatar.mp4     (ESSAI : part d'une vraie vidéo)
 
 Sources lues (versions figées dans setup-prod.sh) : ComfyUI server.py (/prompt, /history, /free, /interrupt,
 /system_stats), ComfyUI-WanVideoWrapper (INPUT_TYPES des nœuds et exemple officiel
-example_workflows/wanvideo_2_1_14B_I2V_InfiniteTalk_example_03.json, boucle multitalk/multitalk_loop.py),
+example_workflows/wanvideo_2_1_14B_I2V_InfiniteTalk_example_03.json, et pour --video
+wanvideo_2_1_14B_V2V_InfiniteTalk_example_02.json, boucle multitalk/multitalk_loop.py),
 ComfyUI-VideoHelperSuite (VHS_VideoCombine, VHS_LoadVideoPath) et ComfyUI-Frame-Interpolation (RIFE VFI).
 
 Lignes écrites pour le worker (sortie standard) :
@@ -49,6 +51,10 @@ SHIFT = 3.0
 CFG = 1.0                    # LoRA lightx2v « cfg distill » : pas de guidage
 AUDIO_SCALE = 1.0
 COLORMATCH = "mkl"
+# Mode --video (exemple officiel V2V) : la vidéo filmée est bruitée puis reprise à cette étape sur STEPS, au lieu de
+# partir de rien. Plus l'étape est haute, plus on garde le film (et moins les lèvres bougent).
+VIDEO_ETAPE_DEPART = 2
+VIDEO_AUDIO_SCALE = 1.5
 PROMPT = "a person calmly speaking to the camera, talking naturally to a friend, realistic, highly detailed face, sharp"
 NEGATIF = ("bright tones, overexposed, static, blurred details, subtitles, style, works, paintings, images, static, "
            "overall gray, worst quality, low quality, JPEG compression residue, ugly, incomplete, extra fingers, "
@@ -103,9 +109,10 @@ def octets_images(images: int, largeur: int, hauteur: int) -> int:
     return images * largeur * hauteur * OCTETS_PAR_IMAGE_PAR_PIXEL
 
 
-def plancher_ram(images: int, largeur: int, hauteur: int) -> int:
-    """Mémoire vive minimale pour générer SANS interpolation (au-dessous : refus immédiat)."""
-    return RAM_SOCLE + int(octets_images(images, largeur, hauteur) * MARGE_IMAGES)
+def plancher_ram(images: int, largeur: int, hauteur: int, avec_video: bool = False) -> int:
+    """Mémoire vive minimale pour générer SANS interpolation (au-dessous : refus immédiat). Une vidéo de départ
+    est gardée en mémoire en plus des images produites."""
+    return RAM_SOCLE + int(octets_images(images, largeur, hauteur) * (2 if avec_video else 1) * MARGE_IMAGES)
 
 
 def rife_possible(ram_libre: int, images: int, largeur: int, hauteur: int) -> bool:
@@ -123,12 +130,20 @@ def attention(capacite: tuple[int, int] | None) -> str:
     return "sageattn" if capacite is not None and capacite[0] == 12 else "sdpa"
 
 
-def raison_refus(ram_libre: int, vram_totale: int, images: int, largeur: int, hauteur: int) -> str | None:
+def raison_refus(ram_libre: int, vram_totale: int, images: int, largeur: int, hauteur: int, avec_video: bool = False) -> str | None:
     if vram_totale < VRAM_PLANCHER:
         return f"mémoire graphique {vram_totale / GO:.1f} Go < plancher {VRAM_PLANCHER / GO:.0f} Go"
-    besoin = plancher_ram(images, largeur, hauteur)
+    besoin = plancher_ram(images, largeur, hauteur, avec_video)
     if ram_libre < besoin:
         return f"mémoire vive libre {ram_libre / GO:.1f} Go < plancher {besoin / GO:.1f} Go pour {images} images"
+    return None
+
+
+def refus_video(duree_video_s: float, images: int) -> str | None:
+    """La vidéo filmée doit couvrir tout le travail : le moteur répéterait sinon sa dernière image (visage figé)."""
+    besoin = images / FPS
+    if duree_video_s + 1 / FPS < besoin:
+        return f"vidéo de départ trop courte : {duree_video_s:.1f} s pour {besoin:.1f} s à fabriquer"
     return None
 
 
@@ -183,6 +198,23 @@ def graphe_generation(image: str, audio: str, images: int, largeur: int, hauteur
             "format": "video/h264-mp4", "pix_fmt": "yuv420p", "crf": CRF, "save_metadata": False, "trim_to_audio": False,
             "pingpong": False, "save_output": True}},
     }
+
+
+def graphe_depuis_video(graphe: dict, video: str, etape_depart: int = VIDEO_ETAPE_DEPART, audio_scale: float = VIDEO_AUDIO_SCALE) -> dict:
+    """Le même graphe, qui part d'une VRAIE vidéo (déjà au bon format et à la bonne longueur) : ses images sont encodées
+    puis données au générateur, qui ne refait que les dernières étapes. L'image de référence reste la 1re de la vidéo."""
+    if not 0 < etape_depart < STEPS:
+        raise ValueError(f"étape de départ {etape_depart} hors de 1..{STEPS - 1}")
+    g = {cle: {**n, "inputs": dict(n["inputs"])} for cle, n in graphe.items()}
+    g["17"] = {"class_type": "VHS_LoadVideoPath", "inputs": {
+        "video": video, "force_rate": 0, "custom_width": 0, "custom_height": 0, "frame_load_cap": 0,
+        "skip_first_frames": 0, "select_every_nth": 1}}
+    g["18"] = {"class_type": "WanVideoEncode", "inputs": {
+        "vae": ["3", 0], "image": ["17", 0], "enable_vae_tiling": False, "tile_x": 272, "tile_y": 272,
+        "tile_stride_x": 144, "tile_stride_y": 128, "noise_aug_strength": 0.0, "latent_strength": 1.0}}
+    g["14"]["inputs"].update({"samples": ["18", 0], "start_step": etape_depart, "add_noise_to_samples": True})
+    g["7"]["inputs"]["audio_scale"] = audio_scale
+    return g
 
 
 def graphe_rife(video: str, prefixe: str) -> dict:
@@ -333,10 +365,24 @@ def preparer_image(source: str, cible: str, largeur: int, hauteur: int) -> None:
         ImageOps.fit(im, (largeur, hauteur), method=Image.LANCZOS, centering=(0.5, 0.5)).save(cible)
 
 
+def preparer_video(source: str, cible: str, premiere_image: str, images: int, largeur: int, hauteur: int) -> None:
+    """Vidéo filmée → 25 images/s, format exact (recadrage centré, sans bandes), exactement `images` images, sans son ;
+    et sa première image, qui sert de visage de référence. La rotation du téléphone est appliquée par ffmpeg."""
+    subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", source, "-map", "0:v:0", "-an", "-vf",
+                    f"fps={FPS},scale={largeur}:{hauteur}:force_original_aspect_ratio=increase:flags=lanczos,"
+                    f"crop={largeur}:{hauteur},setsar=1", "-frames:v", str(images), "-c:v", "libx264", "-preset", "fast",
+                    "-crf", "10", "-pix_fmt", "yuv420p", cible], check=True, timeout=600)
+    subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", cible, "-frames:v", "1", premiere_image], check=True, timeout=60)
+
+
 # ================================================================ programme
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    p.add_argument("--image", required=True)
+    depart = p.add_mutually_exclusive_group(required=True)
+    depart.add_argument("--image")
+    depart.add_argument("--video", help="vraie vidéo d'une personne (essai)")
+    p.add_argument("--video-start-step", type=int, default=VIDEO_ETAPE_DEPART, choices=range(1, STEPS))
+    p.add_argument("--video-audio-scale", type=float, default=VIDEO_AUDIO_SCALE)
     p.add_argument("--audio", required=True)
     p.add_argument("--output", required=True)
     p.add_argument("--width", type=int, default=720)
@@ -351,9 +397,15 @@ def main(argv: list[str] | None = None) -> int:
     duree = duree_audio(a.audio)
     total = images_alignees(duree)
 
+    if a.video:
+        refus = refus_video(duree_audio(a.video), total)
+        if refus:
+            dire(f"REFUS {refus}")
+            return 2
+
     # Refus rapide (< 10 s) si la machine ne peut physiquement pas faire ce travail.
     ram, vram, capacite = stats()
-    refus = raison_refus(ram, vram, total, a.width, a.height)
+    refus = raison_refus(ram, vram, total, a.width, a.height, bool(a.video))
     if refus:
         dire(f"REFUS {refus}")
         return 3
@@ -364,12 +416,19 @@ def main(argv: list[str] | None = None) -> int:
     entree = os.path.join(DOSSIER_COMFY, "input")
     os.makedirs(entree, exist_ok=True)
     nom_image, nom_audio = f"it-{jeton}.png", f"it-{jeton}.wav"
-    preparer_image(a.image, os.path.join(entree, nom_image), a.width, a.height)
+    chemin_video = os.path.join(entree, f"it-{jeton}-depart.mp4")
+    if a.video:
+        preparer_video(a.video, chemin_video, os.path.join(entree, nom_image), total, a.width, a.height)
+        dire(f"départ : vraie vidéo, reprise à l'étape {a.video_start_step}/{STEPS}, force de la voix {a.video_audio_scale}")
+    else:
+        preparer_image(a.image, os.path.join(entree, nom_image), a.width, a.height)
     completer_audio(a.audio, os.path.join(entree, nom_audio), duree_alignee_s(duree))
     produits: list[str] = []
     try:
         graphe = graphe_generation(nom_image, nom_audio, total, a.width, a.height, vram, capacite,
                                    f"it-{jeton}", random.randint(0, 2**32 - 1))
+        if a.video:
+            graphe = graphe_depuis_video(graphe, chemin_video, a.video_start_step, a.video_audio_scale)
         try:
             sorties = executer(graphe, echeance, total, taille_journal())
         except MoteurTombe:
@@ -414,7 +473,7 @@ def main(argv: list[str] | None = None) -> int:
         dire(f"ÉCHEC {e}")
         return 4
     finally:
-        for f in [os.path.join(entree, nom_image), os.path.join(entree, nom_audio), *produits]:
+        for f in [os.path.join(entree, nom_image), os.path.join(entree, nom_audio), chemin_video, *produits]:
             try:
                 os.remove(f)
             except OSError:
